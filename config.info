@@ -154,6 +154,15 @@ BLOCKCHAIN SETTINGS
   Shipped value: true
   Description: Validate transactions in received blocks/mempool messages
 
+[blockchain.enable_mempool]
+  Type: boolean
+  Shipped value: false
+  Description: Keep a mempool of unconfirmed transactions from peers.
+  Note: false = blocks-only. The handshake sets relay=0 so peers don't
+        announce transactions, tx invs are never requested, and stray tx
+        messages are dropped. Headers, block download, backfill, block relay
+        and wallet broadcast (sendrawtransaction) work as normal.
+
 [blockchain.backfill_inflight_per_peer]
   Type: integer
   Shipped value: 16

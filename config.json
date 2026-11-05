@@ -35,6 +35,7 @@
     "download_blocks_from_height": 840000,
     "fork_handler_max_depth": 100,
     "enable_tx_validation": true,
+    "enable_mempool": false,
     "backfill_inflight_per_peer": 16,
     "backfill_blocks_per_min_per_peer": 600
   }

@@ -7,7 +7,7 @@ from core.helpers import read_varint, write_varint, parse_getheaders_message, en
 from blockchain.headerchain import HeaderChain
 from blockchain.blockchain import BlockChain
 from blockchain.fork_handler import ForkHandler, ReorgDecision
-from core.config import FORK_HANDLER_MAX_DEPTH, ENABLE_TX_VALIDATION
+from core.config import FORK_HANDLER_MAX_DEPTH, ENABLE_TX_VALIDATION, ENABLE_MEMPOOL
 
 
 def _validate_one_sync(raw_hex: str, tx_index, block_chain) -> str:
@@ -272,7 +272,7 @@ class BlockchainManager:
         # Check if any newly added headers have orphan blocks waiting
         if (accepted_count > 0 or healed) and self.orphan_blocks:
             await self._process_orphan_blocks_cache()
-        
+
         # Summary
         print(f"[BM] ✅ Accepted {accepted_count}/{count} headers")
         if accepted_count < count:
@@ -665,15 +665,20 @@ class BlockchainManager:
         print(f"[BM] Current chain height: {self.header_chain.get_height()}")
         
         # Start mempool cleanup task (Phase 5.1)
-        cleanup_task = asyncio.create_task(self._mempool_cleanup_task())
-        
+        cleanup_task = None
+        if ENABLE_MEMPOOL:
+            cleanup_task = asyncio.create_task(self._mempool_cleanup_task())
+        else:
+            print("[BM] Mempool disabled (blocks-only mode)")
+
         try:
             # Run data message handler
             await self._handle_data_messages()
         except asyncio.CancelledError:
             print("[BM] Shutting down...")
-            cleanup_task.cancel()
-            await asyncio.gather(cleanup_task, return_exceptions=True)
+            if cleanup_task:
+                cleanup_task.cancel()
+                await asyncio.gather(cleanup_task, return_exceptions=True)
             raise
     
     async def _mempool_cleanup_task(self):
@@ -711,6 +716,9 @@ class BlockchainManager:
     
     async def _remove_mempool_txs(self, block_payload: bytes):
         """Remove confirmed transactions from mempool after block arrival"""
+        # Nothing to evict - skip parsing every txid in the block (matters during backfill)
+        if not self.mempool:
+            return
         try:
             from core.helpers import parse_block_txs
             

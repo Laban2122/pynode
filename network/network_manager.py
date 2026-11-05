@@ -6,12 +6,13 @@ from datetime import datetime
 from typing import Dict, Tuple, List, Any
 from p2p.peer_link import PeerLink
 from core.types import PeerState, InventoryVector, DataMessage, BMRequest
-from core.helpers import parse_inv, parse_addr, parse_addrv2, parse_headers, inv_type_to_string
-from core.config import MAGIC_MAINNET
+from core.helpers import parse_inv, parse_addr, parse_addrv2, parse_headers, inv_type_to_string, header_pow_ok, split_headers_payload
+from core.config import MAGIC_MAINNET, POW_LIMIT
 
 try:
-    from core.config import START_PEER_LIST, ENABLE_INBOUND, LISTEN_PORT, LISTEN_HOST, DESIRED_NOO_OUTBOUNDS, MAX_PEERS, PEER_CACHE_FILE, PEER_CACHE_MIN_COUNT
+    from core.config import START_PEER_LIST, ENABLE_INBOUND, LISTEN_PORT, LISTEN_HOST, DESIRED_NOO_OUTBOUNDS, MAX_PEERS, PEER_CACHE_FILE, PEER_CACHE_MIN_COUNT, ENABLE_MEMPOOL
 except ImportError:
+    ENABLE_MEMPOOL = True
     START_PEER_LIST = [ ("118.39.138.151", 8333),("158.220.103.193",8333), ("127.0.0.1", 8333),]
     ENABLE_INBOUND = False
     LISTEN_PORT = 8333
@@ -169,6 +170,10 @@ class NetworkManager:
         # Mempool tracking (Phase 5.1)
         self.seen_txids = set()  # Track requested/received transactions
         
+        # Hosts that sent invalid proof-of-work. Never dialed or accepted again
+        # this session (by host, not host:port - inbound ports are ephemeral).
+        self.banned_hosts = set()
+
         # Block announcement tracking (for duplicate suppression)
         self.currently_processing_block = None  # Block hash currently being processed
         self.duplicate_announcers = []  # Peers who announced the processing block
@@ -262,6 +267,9 @@ class NetworkManager:
         if (host, port) in self.peerlinks:
             print(f"[NM] Already connected to {host}:{port}")
             return
+        if host in self.banned_hosts:
+            print(f"[NM] 🚫 Not dialing banned host {host}:{port}")
+            return
 
         peer_id = self.next_peer_id
         self.next_peer_id += 1
@@ -288,7 +296,26 @@ class NetworkManager:
             await asyncio.sleep(5)
             await self._send_getaddr(peer_id)
         asyncio.create_task(_request_addr_after_handshake())
-    
+
+    def _ban_peer(self, peer_id: int, why: str):
+        """Disconnect a misbehaving peer and refuse its host for the rest of the session"""
+        state = self.peer_states.get(peer_id)
+        if state is None:
+            return
+        host, port = state.host, state.port
+
+        if host not in self.banned_hosts:
+            self.banned_hosts.add(host)
+            for addr in [a for a in self.known_addresses if a[0] == host]:
+                self.known_addresses.discard(addr)
+            print(f"[NM] 🚫 Peer {peer_id} ({host}:{port}) sent {why} - disconnected and banned for this session")
+
+        # Fire-and-forget: the disconnect event cleans up peer state as usual
+        peer = self.peerlinks.get((host, port))
+        if peer is not None:
+            peer._set_disconnect_reason("banned")
+            asyncio.create_task(peer.disconnect())
+
     async def _handle_inbound_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         """Handle new inbound connection"""
         # Get peer address
@@ -301,6 +328,12 @@ class NetworkManager:
         # Check max peers
         if len(self.peerlinks) >= MAX_PEERS:
             print(f"[NM] ⛔ Max peers reached ({MAX_PEERS}), rejecting inbound from {host}:{port}")
+            writer.close()
+            await writer.wait_closed()
+            return
+
+        if host in self.banned_hosts:
+            print(f"[NM] 🚫 Rejecting inbound from banned host {host}:{port}")
             writer.close()
             await writer.wait_closed()
             return
@@ -460,7 +493,8 @@ class NetworkManager:
                     # Request all blocks via getdata
                     await self._send_getdata(peer_id, block_items)
             
-            if tx_items:
+            # Blocks-only mode: never request loose txs, even if a peer ignores relay=0
+            if tx_items and ENABLE_MEMPOOL:
                 # Phase 5.1: TX deduplication (node3.py pattern)
                 # Only request TXs we haven't seen yet (not in seen_txids)
                 new_tx_items = []
@@ -603,7 +637,9 @@ class NetworkManager:
                 
                 # Route data messages to BlockchainManager
                 elif cmd == "headers":
-                    if peer_id in self._peer_sync_queues:
+                    if not self._headers_pow_ok(payload):
+                        self._ban_peer(peer_id, "headers with invalid proof-of-work")
+                    elif peer_id in self._peer_sync_queues:
                         # Active sync loop waiting — feed the queue
                         await self._peer_sync_queues[peer_id].put(payload)
                     else:
@@ -615,9 +651,13 @@ class NetworkManager:
                         except Exception as e:
                             print(f"[NM] ❌ Error parsing headers: {e}")
                 
+                elif cmd == "block" and not header_pow_ok(payload[:80], POW_LIMIT):
+                    # Never let a block without valid proof-of-work reach BM
+                    self._ban_peer(peer_id, "a block with invalid proof-of-work")
+
                 elif cmd == "block":
                     # log_nm_msg('recv', peer_id, 'block', f"({len(payload)} bytes)")
-                    
+
                     # Mark this peer as knowing this block
                     try:
                         # Extract block hash from payload (skip version, prev_hash, merkle_root)
@@ -667,7 +707,9 @@ class NetworkManager:
                 
                 elif cmd == "tx":
                     # Phase 5.1: Silent TX forwarding (very frequent, mempool logs show progress)
-                    await self._route_to_bm(peer_id, cmd, payload)
+                    # Blocks-only mode: drop unsolicited txs silently
+                    if ENABLE_MEMPOOL:
+                        await self._route_to_bm(peer_id, cmd, payload)
                 
                 # Route getheaders to BlockchainManager for response
                 elif cmd == "getheaders":
@@ -784,7 +826,9 @@ class NetworkManager:
                             self.connected_addresses.remove((peer_state.host, peer_state.port))
 
                         if host and port:
-                            if reason in DEAD_DIAL_REASONS:
+                            if host in self.banned_hosts:
+                                print(f"[NM] ℹ️  Peer {host}:{port} disconnected [{reason}] - banned, will not be re-dialed")
+                            elif reason in DEAD_DIAL_REASONS:
                                 # Unreachable address (TCP never established). Drop it from
                                 # the pool entirely — retrying it just wastes dial slots.
                                 self.known_addresses.discard((host, port))
@@ -1276,8 +1320,17 @@ class NetworkManager:
         now = time.time()
         return [
             addr for addr in (self.known_addresses - self.connected_addresses)
-            if now >= self.address_cooldown.get(addr, 0)
+            if now >= self.address_cooldown.get(addr, 0) and addr[0] not in self.banned_hosts
         ]
+
+    def _headers_pow_ok(self, payload: bytes) -> bool:
+        """True unless some header in a 'headers' payload fails proof-of-work.
+        A malformed payload passes here; the normal parse path reports it."""
+        try:
+            headers = split_headers_payload(payload)
+        except Exception:
+            return True
+        return all(header_pow_ok(h, POW_LIMIT) for h in headers)
 
     async def _has_internet(self) -> bool:
         """Quick connectivity probe: can the host reach the internet at all?

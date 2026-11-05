@@ -26,6 +26,7 @@ All settings live in `config.json` (required, single source of truth — see `co
 
 - `DOWNLOAD_BLOCKS_FROM_HEIGHT` — block backfill start height (-1 = auto-detect from first stored block)
 - `ENABLE_TX_VALIDATION` — toggle mempool tx validation (one-line on/off)
+- `ENABLE_MEMPOOL` — `false` = blocks-only (handshake relay=0, no tx requests, no mempool)
 - `DESIRED_NOO_OUTBOUNDS`, `MAX_PEERS`, `ENABLE_INBOUND`, `LISTEN_PORT`
 - `FORK_HANDLER_MAX_DEPTH`
 

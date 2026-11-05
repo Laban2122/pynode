@@ -28,7 +28,7 @@ _KNOWN_KEYS = {
     "protocol": {"magic_mainnet", "version", "user_agent", "genesis_header"},
     "blockchain": {
         "download_blocks_from_height", "fork_handler_max_depth",
-        "enable_tx_validation",
+        "enable_tx_validation", "enable_mempool",
         "backfill_inflight_per_peer", "backfill_blocks_per_min_per_peer",
     },
 }
@@ -103,6 +103,14 @@ GENESIS_HEADER: bytes = bytes.fromhex(_require("protocol", "genesis_header"))
 if len(GENESIS_HEADER) != 80:
     _fail(f"protocol.genesis_header must be exactly 80 bytes (160 hex chars), got {len(GENESIS_HEADER)} bytes")
 
+# Easiest difficulty target the chain allows (proof-of-work limit). Genesis is
+# mined at minimum difficulty on mainnet, testnet and regtest alike, so derive
+# it from the genesis bits field instead of hardcoding a per-chain constant.
+_genesis_bits = int.from_bytes(GENESIS_HEADER[72:76], "little")
+_genesis_exp, _genesis_mant = _genesis_bits >> 24, _genesis_bits & 0x00ffffff
+POW_LIMIT: int = (_genesis_mant >> (8 * (3 - _genesis_exp)) if _genesis_exp <= 3
+                  else _genesis_mant << (8 * (_genesis_exp - 3)))
+
 PROTOCOL_VERSION: int = _require("protocol", "version")
 USER_AGENT: str = _require("protocol", "user_agent")
 # PeerLink uses these when building the Bitcoin version payload during handshake.
@@ -116,6 +124,11 @@ PEERLINK_USER_AGENT: str = USER_AGENT
 DOWNLOAD_BLOCKS_FROM_HEIGHT: int = _require("blockchain", "download_blocks_from_height")
 FORK_HANDLER_MAX_DEPTH: int = _require("blockchain", "fork_handler_max_depth")
 ENABLE_TX_VALIDATION: bool = _require("blockchain", "enable_tx_validation")
+
+# False = blocks-only: the version handshake sets relay=0 (BIP37 fRelay) so peers
+# don't announce loose txs, NM never requests or forwards them, and BM keeps no
+# mempool. Block download/relay and wallet tx broadcast are unaffected.
+ENABLE_MEMPOOL: bool = _require("blockchain", "enable_mempool")
 
 # Request standards for the block backfiller: never flood a serving peer.
 # In-flight cap mirrors Bitcoin Core's 16-blocks-per-peer IBD limit; the

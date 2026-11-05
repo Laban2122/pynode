@@ -1,6 +1,7 @@
 # Reusable parsing utilities for Bitcoin protocol messages
 import struct
 import socket
+import hashlib
 from io import BytesIO
 from typing import List, Tuple, Dict, Any
 
@@ -248,8 +249,47 @@ def hash_meets_target(hash_bytes: bytes, target: int) -> bool:
     """
     # Convert hash to integer (little-endian / internal byte order)
     hash_int = int.from_bytes(hash_bytes, 'little')
-    
+
     return hash_int <= target
+
+
+def header_pow_ok(header: bytes, pow_limit: int) -> bool:
+    """
+    Check an 80-byte block header's proof-of-work.
+
+    True if the header hash meets the target its own bits field claims, and
+    that target is no easier than pow_limit. Does NOT check that bits is the
+    correct difficulty for the header's height (that needs retarget logic).
+    """
+    if len(header) < 80:
+        return False
+
+    bits = struct.unpack("<I", header[72:76])[0]
+    if bits & 0x00800000:
+        return False  # Sign bit set: negative target, never valid
+
+    target = parse_compact_bits(bits)
+    if target == 0 or target > pow_limit:
+        return False
+
+    block_hash = hashlib.sha256(hashlib.sha256(header[:80]).digest()).digest()
+    return hash_meets_target(block_hash, target)
+
+
+def split_headers_payload(payload: bytes) -> List[bytes]:
+    """Split a 'headers' message payload into raw 80-byte headers."""
+    stream = BytesIO(payload)
+    count = read_varint(stream)
+
+    headers = []
+    for _ in range(count):
+        header = stream.read(80)
+        if len(header) < 80:
+            raise ValueError("Truncated headers message")
+        read_varint(stream)  # txn_count (always 0)
+        headers.append(header)
+
+    return headers
 
 
 # ========== Phase 4.1f: getheaders handling ==========

@@ -17,15 +17,17 @@ NODE_NETWORK_LIMITED = (1 << 10)
 
 # Protocol settings
 try:
-    from core.config import PEERLINK_VERSION, PEERLINK_USER_AGENT, MAGIC_MAINNET
+    from core.config import PEERLINK_VERSION, PEERLINK_USER_AGENT, MAGIC_MAINNET, ENABLE_MEMPOOL
     MY_VERSION = int(PEERLINK_VERSION)
     MY_USER_AGENT = PEERLINK_USER_AGENT.encode("ascii") if isinstance(PEERLINK_USER_AGENT, str) else bytes(PEERLINK_USER_AGENT)
     MY_MAGIC = bytes(MAGIC_MAINNET)
+    MY_RELAY = bool(ENABLE_MEMPOOL)
 except Exception:
     # Fallback defaults for standalone runs where config import is unavailable.
     MY_VERSION = 70016
     MY_USER_AGENT = b"/pynode/"
     MY_MAGIC = bytes.fromhex("F9BEB4D9")
+    MY_RELAY = True
 
 # Cap on the outbound TCP connect. A dead/unreachable host otherwise holds the slot
 # for the OS TCP timeout (~21s on Windows, surfacing as WinError 121). Hardcoded: an
@@ -153,7 +155,7 @@ class PeerLink:
         # Starting height and relay flag
         start_height = self.start_height
         print (f"PeerLink {self.peer_id}: start_height={start_height}")
-        relay = 1  # Enable relay to participate in the network
+        relay = 1 if MY_RELAY else 0  # 0 = blocks-only: peers won't announce txs (BIP37)
         
         # Pack the version payload
         payload = b""
