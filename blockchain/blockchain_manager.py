@@ -257,9 +257,20 @@ class BlockchainManager:
         
         # Add headers to HeaderChain (linear mainchain)
         accepted_count = self.header_chain.add_headers(headers)
-        
+
+        # Self-heal: if headers were rejected, ForkHandler may consider a
+        # different chain best than HeaderChain (a lost reorg decision).
+        # Reconcile and execute the reorg so the chain can't stay wedged.
+        healed = False
+        if accepted_count < count:
+            heal = self.fork_handler.reconcile(self.header_chain.get_tip_hash())
+            if heal:
+                print(f"[BM] 🩹 ForkHandler/HeaderChain tips diverged — reconciling via reorg")
+                await self._execute_reorg(heal)
+                healed = True
+
         # Check if any newly added headers have orphan blocks waiting
-        if accepted_count > 0 and self.orphan_blocks:
+        if (accepted_count > 0 or healed) and self.orphan_blocks:
             await self._process_orphan_blocks_cache()
         
         # Summary

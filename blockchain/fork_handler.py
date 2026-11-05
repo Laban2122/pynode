@@ -111,15 +111,24 @@ class ForkHandler:
             # Remove parent from tips (it's no longer a tip, child is)
             self.branch_tips.discard(p)
             
+            # Remember where best_tip was so a reorg triggered anywhere below
+            # (directly, or via orphan resolution) is reported to the caller.
+            old_tip = self.best_tip
+
             # Check if this creates a better chain
-            reorg = self._maybe_update_best(h)
-            
-            # Resolve any orphans waiting for this block
+            self._maybe_update_best(h)
+
+            # Resolve any orphans waiting for this block. This can also move
+            # best_tip (children of h may complete a heavier chain), so the
+            # decision is derived from the final best_tip, not from the return
+            # value of _maybe_update_best (which orphan resolution used to drop).
             self._resolve_orphans(h)
-            
+
+            reorg = self._decision_since(old_tip)
+
             # Prune old blocks
             self._prune_old_blocks()
-            
+
             return reorg
         
         # Case 2: Parent unknown -> orphan
@@ -133,6 +142,39 @@ class ForkHandler:
             
             return None
     
+    def _decision_since(self, old_tip: bytes) -> Optional[ReorgDecision]:
+        """
+        Return a ReorgDecision if best_tip moved off old_tip onto a different
+        branch (i.e. old_tip is not an ancestor of best_tip). Pure extensions
+        return None - the caller appends those through the normal path.
+        """
+        if self.best_tip == old_tip:
+            return None
+        if old_tip not in self.height or self.best_tip not in self.height:
+            return None
+        fork_point, _old_chain, new_chain = self._find_fork_point(old_tip, self.best_tip)
+        if fork_point == old_tip or not new_chain:
+            return None
+        return self._prepare_reorg(old_tip, self.best_tip)
+
+    def reconcile(self, chain_tip: bytes) -> Optional[ReorgDecision]:
+        """
+        Self-heal: compare our best_tip with the tip of the linear HeaderChain.
+
+        If ForkHandler believes a different chain is best (e.g. a reorg decision
+        was lost earlier), return a decision that moves HeaderChain from
+        chain_tip onto best_tip. Returns None when they agree or when chain_tip
+        is outside the tracked window.
+        """
+        if self.best_tip == chain_tip:
+            return None
+        if chain_tip not in self.height or self.best_tip not in self.height:
+            return None
+        fork_point, _old_chain, new_chain = self._find_fork_point(chain_tip, self.best_tip)
+        if not new_chain or fork_point not in self.height:
+            return None
+        return self._prepare_reorg(chain_tip, self.best_tip)
+
     def _maybe_update_best(self, h: bytes) -> Optional[ReorgDecision]:
         """
         Check if block h creates a better chain than current best.
