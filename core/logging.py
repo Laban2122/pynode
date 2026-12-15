@@ -106,7 +106,9 @@ class TeeLogger:
     Used to capture all console output to a log file.
     """
     def __init__(self, filename):
-        self.terminal = sys.stdout
+        # pythonw / --noconsole builds have no console: sys.stdout is None.
+        # Send console output to a null sink; the log file still gets everything.
+        self.terminal = sys.stdout if sys.stdout is not None else open(os.devnull, "w", encoding="utf-8")
         self.filename = filename
         # Create log directory if it doesn't exist
         os.makedirs(os.path.dirname(filename), exist_ok=True)
