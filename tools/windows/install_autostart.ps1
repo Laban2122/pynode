@@ -11,9 +11,14 @@
 # Control the tasks with nodectl.ps1. Remove them with:
 #   Unregister-ScheduledTask pynode, wallet_server -Confirm:$false
 
+#   -WalletIp <ip>: start wallet_server with --ip <ip>, so it never auto-detects
+#     at boot. Use the address your phone connects to (e.g. a Tailscale IP); its
+#     TLS certificate then stays the same and the phone keeps trusting it.
+
 param(
-    [string]$Dir  = $PSScriptRoot,
-    [string]$User = "$env:USERDOMAIN\$env:USERNAME"
+    [string]$Dir      = $PSScriptRoot,
+    [string]$User     = "$env:USERDOMAIN\$env:USERNAME",
+    [string]$WalletIp = ""
 )
 
 if (-not (Test-Path (Join-Path $Dir "pynode.exe"))) {
@@ -28,16 +33,19 @@ $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
     -MultipleInstances IgnoreNew -Priority 5
 
 $tasks = @(
-    @{ Name = "pynode";        Exe = "pynode.exe";        Delay = "PT0S" },
-    @{ Name = "wallet_server"; Exe = "wallet_server.exe"; Delay = "PT2M" }
+    @{ Name = "pynode";        Exe = "pynode.exe";        Delay = "PT0S"; Args = "" },
+    @{ Name = "wallet_server"; Exe = "wallet_server.exe"; Delay = "PT2M";
+       Args = $(if ($WalletIp) { "--ip $WalletIp" } else { "" }) }
 )
 foreach ($t in $tasks) {
     $exe = Join-Path $Dir $t.Exe
     if (-not (Test-Path $exe)) { Write-Host "Skipped $($t.Name): $($t.Exe) not in $Dir"; continue }
-    $action  = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $Dir
+    $actionArgs = @{ Execute = $exe; WorkingDirectory = $Dir }
+    if ($t.Args) { $actionArgs.Argument = $t.Args }
+    $action  = New-ScheduledTaskAction @actionArgs
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $trigger.Delay = $t.Delay
     Register-ScheduledTask -TaskName $t.Name -Action $action -Trigger $trigger `
         -Principal $principal -Settings $settings -Force | Out-Null
-    Write-Host "Registered task: $($t.Name)"
+    Write-Host "Registered task: $($t.Name) $($t.Args)"
 }

@@ -5,7 +5,8 @@
 #   .\nodectl.ps1 restart [pynode|wallet_server|all]
 # stop/restart ask for admin (UAC): the tasks run in a background session, and
 # Stop-ScheduledTask alone only ends the PyInstaller launcher, not the real
-# server process, so the leftovers are killed by name.
+# server process, so the leftovers are killed by name. stop/restart also delete
+# temp folders left behind by forced stops (see Remove-StaleMeiFolders).
 
 param(
     [ValidateSet("status", "start", "stop", "restart")][string]$Cmd = "status",
@@ -21,6 +22,27 @@ if (-not $names) { Write-Error "No matching scheduled task (run install_autostar
 function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# A PyInstaller one-file exe unpacks itself to %TEMP%\_MEIxxxxx and removes that
+# folder only on a clean exit; a forced stop leaves ~25-75 MB behind each time.
+# A folder is deleted only if its python3*.dll can be deleted first: Windows
+# refuses that while any process still has the DLL loaded, so folders of running
+# programs (of any one-file exe) are never touched.
+function Remove-StaleMeiFolders {
+    $freed = 0; $count = 0
+    foreach ($d in Get-ChildItem $env:TEMP -Directory -Filter "_MEI*" -ErrorAction SilentlyContinue) {
+        $dll = Get-ChildItem $d.FullName -Filter "python3*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+        # No DLL: a half-deleted leftover, or a folder still being unpacked (skip if new)
+        if (-not $dll -and $d.CreationTime -gt (Get-Date).AddMinutes(-10)) { continue }
+        try {
+            if ($dll) { Remove-Item $dll.FullName -Force -ErrorAction Stop }
+        } catch { continue }   # in use
+        $freed += (Get-ChildItem $d.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $count++
+    }
+    if ($count) { Write-Host ("Removed {0} stale temp folder(s), {1:N0} MB" -f $count, ($freed / 1MB)) }
 }
 
 function Start-Nodes {
@@ -39,6 +61,7 @@ if ($Cmd -in "stop", "restart") {
             taskkill /F /T /IM "$n.exe" 2>&1 | Out-Null
         }
         Start-Sleep 3
+        Remove-StaleMeiFolders
         if ($Cmd -eq "restart") { Start-Nodes }
         return
     }
