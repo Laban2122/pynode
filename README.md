@@ -64,6 +64,18 @@ Mode notes:
 - `test` uses one initial sync peer, then normal connection maintenance continues.
 - Initial peers come from `peer_cache.json` if present, otherwise `network.start_peers` in config, plus DNS seeding.
 
+#### Running in the background (Windows)
+
+To run a built `pynode.exe` (see `makeexe.py`) hidden and start it at boot, copy `tools/windows/install_autostart.ps1` and `tools/windows/nodectl.ps1` into the runtime folder and run the installer from an elevated PowerShell:
+
+```powershell
+.\install_autostart.ps1        # registers a boot task (runs without login, no window)
+.\nodectl.ps1 status           # task state + whether RPC port 8888 is listening
+.\nodectl.ps1 restart          # stop/restart ask for admin via UAC
+```
+
+Use `nodectl.ps1 stop` instead of `Stop-ScheduledTask`: a PyInstaller one-file exe runs as two processes, and Task Scheduler only ends the launcher. Output still goes to `logs/pynode.log`.
+
 ### 4) RPC
 
 Pynode serves JSON-RPC over HTTP on port **8888** (localhost by default):
@@ -142,6 +154,7 @@ pynode/
 │   └── utxo_scanner.py        # UTXO scanning (scantxoutset)
 ├── core/                      # Shared: types, config loader, helpers, logging
 ├── tools/                     # Standalone utilities (DNS seed probe, ...)
+│   └── windows/               # Boot autostart + start/stop/status scripts
 ├── docs/                      # Architecture, backfilling, fork handling, TODO
 ├── test_tx_validation.py      # Standalone validation test (safe on a live node)
 └── stress_rpc.py              # RPC robustness stress test
